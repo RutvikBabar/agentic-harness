@@ -1,0 +1,78 @@
+# ==========================================================
+# SECRETS — never commit these
+# ==========================================================
+
+# Environment files (.env, .env.local, .env.production, prod.env, etc.)
+.env
+.env.*
+*.env
+.envrc
+# ...but DO allow the safe, value-free template
+!.env.example
+!.env.sample
+!.env.template
+
+# API keys, tokens, credentials
+*.key
+*.pem
+*.p12
+*.pfx
+*.crt
+*.cer
+*.der
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+*secret*
+*secrets*
+*credential*
+*credentials*
+!**/*.example
+*token*.json
+*apikey*
+*api_key*
+*api-key*
+service-account*.json
+gcp-key*.json
+.aws/
+.azure/
+.gcloud/
+.npmrc
+.pypirc
+.netrc
+.htpasswd
+config.local.*
+*.local.json
+*.local.yaml
+*.local.yml
+
+# Claude Code local settings (may hold personal permissions/tokens)
+.claude/settings.local.json
+
+# ==========================================================
+# Common build / tooling noise
+# ==========================================================
+node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+coverage/
+.coverage
+*.log
+logs/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
