@@ -1,5 +1,11 @@
 # Project Harness Demo
 
+> **About:** a private sandbox by Rutvik Babar for trying out a Claude Code harness:
+> secrets-safe repo setup, hooks, and an Obsidian-based project memory that carries
+> context between sessions.
+>
+> **Status:** scaffolding only (no application code yet).
+
 A demo project for an agent/test harness.
 
 ## Setup
