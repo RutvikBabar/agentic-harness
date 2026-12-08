@@ -1,6 +1,6 @@
 # Harness
 
-> **About:** a local-first personal agent by Rutvik Babar, built on MCP + LangChain + LangGraph.
+> **About:** a personal agent harness by Rutvik Babar, built on MCP + LangChain + LangGraph.
 > It will combine Outlook, GitHub, an Obsidian vault (long-term memory) and a reference-docs
 > folder behind one chat, with a swappable local or hosted model.
 >
