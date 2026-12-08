@@ -1,0 +1,14 @@
+# Tool policy. Globs match the UNPREFIXED tool name. Enforced from Phase 3 (filtering) and Phase 5 (gate).
+default_mode: read_only            # read_only | ask | allow
+servers:
+  outlook:
+    allow: ["*list*","*read*","*search*","*get*"]
+    ask:   ["*send*","*reply*","*draft*","*create_event*","*delete*","*move*"]
+  github:
+    allow: ["*get*","*list*","*search*"]
+    ask:   ["*create*","*update*","*comment*","*merge*","*push*"]
+  memory:
+    allow: ["*"]                   # writes confined to Memory/ and Daily/ by the server itself
+  docs:
+    allow: ["*"]
+max_tools_exposed: 25              # cap for small local models

@@ -1,0 +1,28 @@
+# MCP server registry (plug-and-play). Loaded from Phase 3 onward.
+# Adding a capability = adding one entry here. No code changes in the core.
+# NOTE: verify each external server's real install command from its README before enabling.
+servers:
+  outlook:
+    enabled: false            # enable in Phase 7
+    transport: stdio
+    command: uvx
+    args: ["outlook-graph-mcp"]        # personal accounts; swap for Office365 server if work/school
+    env: {}
+  github:
+    enabled: false            # enable in Phase 6
+    transport: stdio
+    command: docker
+    args: ["run","-i","--rm","-e","GITHUB_PERSONAL_ACCESS_TOKEN","ghcr.io/github/github-mcp-server"]
+    env: {GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_TOKEN}"}
+  memory:
+    enabled: false            # enable in Phase 2
+    transport: stdio
+    command: python
+    args: ["mcp_servers/memory_server.py"]
+    env: {VAULT_PATH: "${VAULT_PATH}"}
+  docs:
+    enabled: false            # enable in Phase 4
+    transport: stdio
+    command: python
+    args: ["mcp_servers/docs_server.py"]
+    env: {DOCS_PATH: "${DOCS_PATH}", CHROMA_PATH: "./data/chroma", EMBED_MODEL: "nomic-embed-text"}

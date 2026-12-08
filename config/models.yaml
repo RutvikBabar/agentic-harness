@@ -1,0 +1,10 @@
+# Model profiles. Switch with HARNESS_MODEL_PROFILE=<name> or `harness chat --profile <name>`.
+# Model names must match what is actually installed (`ollama list`).
+active: local_default
+profiles:
+  # `reasoning: false` turns off qwen3's "thinking" phase: faster, and no <think> text in answers.
+  local_default: {provider: ollama, model: "qwen3:8b", base_url: "http://localhost:11434", temperature: 0, num_ctx: 16384, reasoning: false}
+  local_alt: {provider: ollama, model: "llama3.1:8b", base_url: "http://localhost:11434", temperature: 0, num_ctx: 8192}
+  local_openai_compat: {provider: openai, model: "local", base_url: "http://localhost:8080/v1", api_key: "local", temperature: 0}
+  # Needs `uv sync --extra hosted` and ANTHROPIC_API_KEY in .env. Set a real model id first.
+  hosted: {provider: "anthropic", model: "CHANGE_ME", temperature: 0}

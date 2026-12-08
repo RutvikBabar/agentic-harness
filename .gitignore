@@ -76,3 +76,14 @@ logs/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ==========================================================
+# Harness runtime data
+# ==========================================================
+# Obsidian vault holds personal memory: keep it out of this repo
+vault/
+# Checkpoints, vector store, audit log, saved tool outputs
+data/*
+!data/.gitkeep
+.ruff_cache/
+.langgraph_api/
