@@ -18,7 +18,7 @@ from harness.settings import ConfigError, Settings, get_settings
 from tests.fixtures.fake_model import make_fake_model, tool_call
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-EXPECTED_TOOLS = [
+RAW_TOOLS = [
     "append_daily",
     "archive_note",
     "list_recent",
@@ -27,6 +27,7 @@ EXPECTED_TOOLS = [
     "update_note",
     "write_memory",
 ]
+EXPECTED_TOOLS = [f"memory_{name}" for name in RAW_TOOLS]  # as exposed to the agent
 SERVERS_YAML = """\
 servers:
   memory:
@@ -59,7 +60,8 @@ def memory_project(project: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
 
 
 def _by_name(tools: list[BaseTool]) -> dict[str, BaseTool]:
-    return {tool.name: tool for tool in tools}
+    """Tools keyed by their short name (without the `memory_` prefix)."""
+    return {tool.name.removeprefix("memory_"): tool for tool in tools}
 
 
 def _text(result: Any) -> str:
@@ -114,7 +116,7 @@ async def test_server_exposes_exactly_the_planned_tools(memory_project: Settings
         assert sorted(tool.name for tool in tools) == EXPECTED_TOOLS
         assert all(tool.description and len(tool.description) <= 200 for tool in tools)
 
-    assert await list_server_tools(memory_project) == {"memory": EXPECTED_TOOLS}
+    assert await list_server_tools(memory_project) == {"memory": RAW_TOOLS}
 
 
 async def test_write_search_read_archive_over_stdio(memory_project: Settings) -> None:
@@ -186,13 +188,13 @@ async def test_fact_stored_in_one_thread_is_retrieved_in_another(memory_project:
     model = make_fake_model(
         [
             tool_call(
-                "write_memory",
+                "memory_write_memory",
                 title="Favourite number",
                 content="User's favourite number is 47.",
                 type="fact",
             ),
             "Saved.",
-            tool_call("search_notes", query="favourite number"),
+            tool_call("memory_search_notes", query="favourite number"),
             "Your favourite number is 47.",
         ]
     )
@@ -224,7 +226,7 @@ async def test_a_failing_tool_call_is_reported_to_the_model_not_raised(
     memory_project: Settings,
 ) -> None:
     model = make_fake_model(
-        [tool_call("read_note", path="../../etc/passwd.md"), "I could not read that."]
+        [tool_call("memory_read_note", path="../../etc/passwd.md"), "I could not read that."]
     )
 
     async with open_tools(memory_project) as tools:

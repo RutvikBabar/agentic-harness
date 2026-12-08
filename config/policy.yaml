@@ -1,4 +1,9 @@
-# Tool policy. Globs match the UNPREFIXED tool name. Enforced from Phase 3 (filtering) and Phase 5 (gate).
+# Tool policy. Globs match the UNPREFIXED tool name (create_issue, not github_create_issue).
+#   allow : the agent can call the tool freely
+#   ask   : needs your approval per call. Until the approval gate exists (Phase 5), ask tools
+#           are listed by `harness tools` but NOT given to the agent.
+#   (no match) : default_mode applies. read_only = hidden from the agent.
+# If a tool matches both lists, `ask` wins. See the result with: harness tools
 default_mode: read_only            # read_only | ask | allow
 servers:
   outlook:

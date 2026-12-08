@@ -137,7 +137,7 @@ def test_doctor_fails_on_a_missing_config_file(fake: RecordingFakeModel, project
     assert "FAIL" in result.output
 
 
-@pytest.mark.parametrize("command", ["tools", "reindex", "eval"])
+@pytest.mark.parametrize("command", ["reindex", "eval"])
 def test_later_phase_commands_say_so(fake: RecordingFakeModel, command: str) -> None:
     result = runner.invoke(cli.app, [command])
 

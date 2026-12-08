@@ -4,14 +4,17 @@
 > It will combine Outlook, GitHub, an Obsidian vault (long-term memory) and a reference-docs
 > folder behind one chat, with a swappable local or hosted model.
 >
-> **Status:** Phases 0-2 are done: scaffold, model factory, chat agent, and long-term memory
-> in an Obsidian vault. Docs, GitHub and Outlook arrive in later phases. The full plan is in
+> **Status:** Phases 0-3 are done: scaffold, model factory, chat agent, long-term memory in an
+> Obsidian vault, and the plug-and-play server registry with tool policy. Docs, GitHub and
+> Outlook arrive in later phases. The full plan is in
 > [PLAN.md](PLAN.md).
 
 ## What works today
 
 - `harness chat`: chat with a local model, with per-thread history (in memory, for the life of the process)
 - **Long-term memory:** tell it a fact and it saves a note to the vault; ask in a new chat and it searches the vault
+- **Plug-and-play servers:** enable or disable an MCP server in `config/servers.yaml`; no code change
+- **Tool policy:** `config/policy.yaml` decides which tools the agent may use; `harness tools` shows the result
 - `harness doctor`: checks config, the model, the vault, and that each enabled MCP server starts
 - Model profiles in `config/models.yaml`, switchable with no code change
 
@@ -64,10 +67,43 @@ Memory is plain Markdown in an Obsidian vault, served by `mcp_servers/memory_ser
 
 Tool names are listed in [docs/TOOLS.md](docs/TOOLS.md).
 
+## Servers and tool policy
+
+Two files control what the agent can do. Neither needs a code change.
+
+**`config/servers.yaml`** lists the MCP servers. Set `enabled: true` or `false` on an entry to
+add or remove all of that server's tools.
+
+**`config/policy.yaml`** gives each tool one of three modes. Patterns are globs matched against
+the tool's own name (`create_issue`), not the prefixed one.
+
+| Mode | Meaning |
+|---|---|
+| `allow` | The agent can call the tool freely. |
+| `ask` | The tool has side effects and needs your approval. Until the approval gate is built (Phase 5), these tools are listed but **not** given to the agent. |
+| `hidden` | The agent never sees the tool. This is what `default_mode: read_only` does to any tool no pattern matches. |
+
+If a tool matches both an `allow` and an `ask` pattern, `ask` wins. `max_tools_exposed` caps how
+many tools the agent sees, since small local models get confused by long tool lists.
+
+The agent sees each tool as `<server>_<tool>` (for example `memory_search_notes`), so two servers
+can never clash on a name.
+
+```bash
+uv run harness tools
+```
+
+```bash
+uv run harness tools --save
+```
+
+The first prints every discovered tool with its mode and the reason. The second also rewrites
+[docs/TOOLS.md](docs/TOOLS.md) from the running servers.
+
 ## Chat commands
 
-`/thread <id>` switch conversation, `/model <profile>` switch model, `/quit` exit.
-`/tools`, `/memory`, `/forget` and `/why` are placeholders until their phases land.
+`/thread <id>` switch conversation, `/model <profile>` switch model, `/tools` show tools and
+their modes, `/quit` exit. `/memory`, `/forget` and `/why` are placeholders until their phases land.
 
 ## Development
 
@@ -84,7 +120,7 @@ uv run mypy
 ```
 
 Tests use a fake model, so they need neither Ollama nor network access. They do start the
-real memory server over stdio against a throwaway vault.
+real memory server, and stand-in GitHub and Outlook servers, over stdio in a throwaway folder.
 
 ## Secrets policy
 
@@ -97,7 +133,7 @@ real memory server over stdio against a throwaway vault.
 
 ```
 config/        models.yaml, servers.yaml (MCP registry), policy.yaml, prompts/
-src/harness/   settings, model factory, registry, graph, nodes/, memory/, cli
+src/harness/   settings, model factory, registry, policy, graph, nodes/, memory/, cli
 mcp_servers/   custom MCP servers: memory_server.py (docs server in Phase 4)
 docs/          drop reference files here (indexed from Phase 4)
 tests/         unit/, integration/, fixtures/

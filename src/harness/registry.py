@@ -1,7 +1,8 @@
-"""MCP server registry: reads config/servers.yaml and opens the enabled servers.
+"""MCP server registry: the only place that knows which servers exist.
 
-Phase 2 scope: load enabled servers and hand their tools to the graph.
-Phase 3 adds policy filtering (allow / ask / hidden), the tool cap and `harness tools`.
+Reads config/servers.yaml, starts the enabled servers, discovers their tools, and applies
+config/policy.yaml to each one. The core (graph, nodes) never names a server: adding or
+removing a capability is a YAML edit.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import re
 import sys
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 from langchain_core.tools import BaseTool
@@ -18,9 +20,64 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.tools import load_mcp_tools
 from pydantic import BaseModel, Field
 
+from harness.policy import Mode, PolicyConfig, load_policy, resolve_mode
 from harness.settings import ConfigError, Settings, load_yaml
 
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+MAX_DESCRIPTION_CHARS = 200  # small local models cope better with short tool descriptions
+
+
+@dataclass
+class ToolInfo:
+    """One discovered tool and what policy decided about it."""
+
+    server: str
+    name: str  # unprefixed, as the server reports it; policy patterns match this
+    exposed_name: str  # `<server>_<name>`: what the model sees, unique across servers
+    mode: Mode
+    reason: str
+    description: str
+    tool: BaseTool  # already renamed to `exposed_name`
+
+    @property
+    def exposed(self) -> bool:
+        """Whether the agent gets this tool.
+
+        Only `allow` tools are handed to the agent. `ask` tools are discovered and listed,
+        but held back until the approval gate exists (Phase 5), so nothing with side
+        effects can run unapproved in the meantime.
+        """
+        return self.mode == "allow"
+
+
+def _exposed_name(server: str, tool: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]", "_", f"{server}_{tool}")
+
+
+def _short_description(text: str | None) -> str:
+    cleaned = " ".join((text or "").split())
+    if len(cleaned) <= MAX_DESCRIPTION_CHARS:
+        return cleaned
+    return cleaned[: MAX_DESCRIPTION_CHARS - 3].rstrip() + "..."
+
+
+def classify(server_tools: dict[str, list[BaseTool]], policy: PolicyConfig) -> list[ToolInfo]:
+    """Apply policy to discovered tools, then the cap on how many the agent may see."""
+    infos: list[ToolInfo] = []
+    for server, tools in server_tools.items():
+        for tool in tools:
+            mode, reason = resolve_mode(policy, server, tool.name)
+            exposed_name = _exposed_name(server, tool.name)
+            description = _short_description(tool.description)
+            renamed = tool.model_copy(update={"name": exposed_name, "description": description})
+            infos.append(
+                ToolInfo(server, tool.name, exposed_name, mode, reason, description, renamed)
+            )
+    allowed = [info for info in infos if info.mode == "allow"]
+    for info in allowed[policy.max_tools_exposed :]:
+        info.mode = "hidden"
+        info.reason = f"over max_tools_exposed ({policy.max_tools_exposed})"
+    return infos
 
 
 class ServerConfig(BaseModel):
@@ -95,23 +152,31 @@ def build_connections(settings: Settings) -> dict[str, dict[str, Any]]:
 
 
 @asynccontextmanager
-async def open_tools(settings: Settings) -> AsyncIterator[list[BaseTool]]:
-    """Start every enabled server and yield their tools.
+async def discover(settings: Settings) -> AsyncIterator[list[ToolInfo]]:
+    """Start every enabled server and yield every tool it offers, with its policy mode.
 
     Each server keeps one session open for the whole `async with` block, so a stdio
     server is started once rather than once per tool call.
     """
+    policy = load_policy(settings)
     connections = build_connections(settings)
     if not connections:
         yield []
         return
     client = MultiServerMCPClient(connections)  # type: ignore[arg-type]
     async with AsyncExitStack() as stack:
-        tools: list[BaseTool] = []
+        server_tools: dict[str, list[BaseTool]] = {}
         for name in connections:
             session = await stack.enter_async_context(client.session(name))
-            tools.extend(await load_mcp_tools(session))
-        yield tools
+            server_tools[name] = await load_mcp_tools(session)
+        yield classify(server_tools, policy)
+
+
+@asynccontextmanager
+async def open_tools(settings: Settings) -> AsyncIterator[list[BaseTool]]:
+    """Like `discover`, but yields only the tools the agent is allowed to use."""
+    async with discover(settings) as infos:
+        yield [info.tool for info in infos if info.exposed]
 
 
 async def list_server_tools(settings: Settings) -> dict[str, list[str] | Exception]:
