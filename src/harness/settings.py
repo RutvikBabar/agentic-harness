@@ -45,6 +45,7 @@ class Settings(BaseSettings):
         default=None, validation_alias=AliasChoices("DOCS_PATH", "HARNESS_DOCS_PATH")
     )
     log_level: str = "WARNING"
+    reflect: bool = True  # HARNESS_REFLECT=false turns off automatic memory saving
 
     @field_validator("model_profile", "vault_path", "docs_path", mode="before")
     @classmethod

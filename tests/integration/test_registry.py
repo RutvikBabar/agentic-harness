@@ -115,7 +115,7 @@ async def test_only_allowed_tools_reach_the_agent_with_prefixed_names(
     ]
 
 
-async def test_write_tools_are_never_bound_to_the_model(stub_project: Settings) -> None:
+async def test_write_tools_are_never_handed_out_as_plain_tools(stub_project: Settings) -> None:
     model = make_fake_model()
     async with open_tools(stub_project) as tools:
         build_graph(model, "system", None, tools)
@@ -154,7 +154,7 @@ async def test_agent_can_call_an_allowed_tool_through_the_graph(stub_project: Se
     assert _text(tool_message.content) == "list_issues called with 'open'"
 
 
-async def test_a_held_back_tool_cannot_be_called_even_if_the_model_asks(
+async def test_without_policy_attached_a_write_tool_cannot_be_called(
     stub_project: Settings,
 ) -> None:
     """A model that hallucinates a write tool gets an error, not a side effect."""
@@ -206,7 +206,15 @@ async def test_tool_cap_hides_the_overflow(stub_project: Settings) -> None:
     assert await _exposed(stub_project) == ["github_get_issue", "github_list_issues"]
     async with discover(stub_project) as infos:
         over = [i for i in infos if "max_tools_exposed" in i.reason]
-    assert [i.name for i in over] == ["search_code", "list_messages"]
+    # The cap counts every tool the agent would be given, approval-required ones included.
+    assert [i.name for i in over] == [
+        "search_code",
+        "create_issue",
+        "merge_pull_request",
+        "list_messages",
+        "send_mail",
+        "list_drafts",
+    ]
     assert all(i.mode == "hidden" for i in over)
 
 
@@ -217,7 +225,7 @@ async def test_default_mode_allow_exposes_unmatched_tools_but_not_ask_tools(
     exposed = await _exposed(stub_project)
 
     assert "github_fork_repository" in exposed
-    assert "github_create_issue" not in exposed  # still `ask`, still held back
+    assert "github_create_issue" not in exposed  # still `ask`: never handed out as a plain tool
 
 
 # ------------------------------------------------------------------------ CLI
@@ -229,7 +237,7 @@ def test_tools_command_prints_every_tool_and_its_mode(stub_project: Settings) ->
     assert result.exit_code == 0, result.output
     for name in ("get_issue", "create_issue", "fork_repository", "send_mail", "list_drafts"):
         assert name in result.output
-    assert "4 allowed, 4 need approval (held back), 1 hidden" in result.output
+    assert "4 allowed, 4 need approval, 1 hidden" in result.output
 
 
 def test_tools_command_reflects_a_disabled_server(stub_project: Settings) -> None:
@@ -237,7 +245,7 @@ def test_tools_command_reflects_a_disabled_server(stub_project: Settings) -> Non
     result = runner.invoke(cli.app, ["tools"], terminal_width=200)
 
     assert "get_issue" not in result.output
-    assert "1 allowed, 2 need approval (held back), 0 hidden" in result.output
+    assert "1 allowed, 2 need approval, 0 hidden" in result.output
 
 
 def test_tools_command_with_no_servers(stub_project: Settings) -> None:
@@ -255,7 +263,7 @@ def test_tools_save_writes_the_docs_file(stub_project: Settings) -> None:
     text = (stub_project.docs_dir / "TOOLS.md").read_text(encoding="utf-8")
     assert "## github" in text and "## outlook" in text
     assert "| `get_issue` | allow | `github_get_issue` |" in text
-    assert "| `create_issue` | ask | - |" in text
+    assert "| `create_issue` | ask | `github_create_issue` |" in text
     assert "| `fork_repository` | hidden | - |" in text
 
 
@@ -268,10 +276,15 @@ def test_chat_shows_the_tool_table_and_slash_tools(
 
     assert result.exit_code == 0, result.output
     assert result.output.count("MCP tools and policy") == 2  # at startup and for /tools
-    assert "tools: 4" in result.output
+    assert "tools: 8" in result.output
+    # The model is given allow and ask tools; the gate stops the ask ones (see test_gate.py).
     assert sorted(model.bound_tools) == [
+        "github_create_issue",
         "github_get_issue",
         "github_list_issues",
+        "github_merge_pull_request",
         "github_search_code",
+        "outlook_list_drafts",
         "outlook_list_messages",
+        "outlook_send_mail",
     ]

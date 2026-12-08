@@ -43,11 +43,10 @@ class ToolInfo:
     def exposed(self) -> bool:
         """Whether the agent gets this tool.
 
-        Only `allow` tools are handed to the agent. `ask` tools are discovered and listed,
-        but held back until the approval gate exists (Phase 5), so nothing with side
-        effects can run unapproved in the meantime.
+        `allow` and `ask` tools are both handed to the agent. An `ask` tool cannot run
+        until the user approves that call: the gate node pauses the graph first.
         """
-        return self.mode == "allow"
+        return self.mode in ("allow", "ask")
 
 
 def _exposed_name(server: str, tool: str) -> str:
@@ -73,8 +72,8 @@ def classify(server_tools: dict[str, list[BaseTool]], policy: PolicyConfig) -> l
             infos.append(
                 ToolInfo(server, tool.name, exposed_name, mode, reason, description, renamed)
             )
-    allowed = [info for info in infos if info.mode == "allow"]
-    for info in allowed[policy.max_tools_exposed :]:
+    exposed = [info for info in infos if info.exposed]
+    for info in exposed[policy.max_tools_exposed :]:
         info.mode = "hidden"
         info.reason = f"over max_tools_exposed ({policy.max_tools_exposed})"
     return infos
@@ -186,9 +185,14 @@ async def discover(settings: Settings) -> AsyncIterator[list[ToolInfo]]:
 
 @asynccontextmanager
 async def open_tools(settings: Settings) -> AsyncIterator[list[BaseTool]]:
-    """Like `discover`, but yields only the tools the agent is allowed to use."""
+    """Like `discover`, but yields only the `allow` tools, as plain tools.
+
+    `ask` tools are deliberately left out: a plain tool carries no policy, so nothing
+    would stop it from running unapproved. To use them, pass the `discover` result to
+    `build_graph(infos=...)`, which puts the approval gate in front of them.
+    """
     async with discover(settings) as infos:
-        yield [info.tool for info in infos if info.exposed]
+        yield [info.tool for info in infos if info.mode == "allow"]
 
 
 async def list_server_tools(settings: Settings) -> dict[str, list[str] | Exception]:

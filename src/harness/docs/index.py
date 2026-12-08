@@ -19,7 +19,7 @@ from harness.settings import Settings
 
 COLLECTION = "docs"
 INDEX_VERSION = "1"  # bump when chunking or metadata changes, to force a rebuild
-SEARCH_TEXT_BUDGET = 8000  # total characters of chunk text returned by one search
+SEARCH_TEXT_BUDGET = 6000  # total characters of chunk text returned by one search
 READ_MAX_LINES = 200
 READ_MAX_CHARS = 8000
 

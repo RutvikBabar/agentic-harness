@@ -4,15 +4,17 @@
 > It will combine Outlook, GitHub, an Obsidian vault (long-term memory) and a reference-docs
 > folder behind one chat, with a swappable local or hosted model.
 >
-> **Status:** Phases 0-4 are done: scaffold, model factory, chat agent, long-term memory in an
-> Obsidian vault, the plug-and-play server registry with tool policy, and search over your
-> reference documents. GitHub and Outlook arrive in later phases. The full plan is in
-> [PLAN.md](PLAN.md).
+> **Status:** Phases 0-5 are done: scaffold, model factory, chat agent, long-term memory in an
+> Obsidian vault, the plug-and-play server registry with tool policy, search over your
+> reference documents, and the full graph (automatic recall, approval gate, automatic memory
+> saving, summarizing, saved conversations). GitHub and Outlook arrive in later phases. The
+> full plan is in [PLAN.md](PLAN.md).
 
 ## What works today
 
-- `harness chat`: chat with a local model, with per-thread history (in memory, for the life of the process)
-- **Long-term memory:** tell it a fact and it saves a note to the vault; ask in a new chat and it searches the vault
+- `harness chat`: chat with a local model; each thread's history is saved and continues after a restart
+- **Approval gate:** any tool with side effects pauses and asks you to approve, edit or deny before it runs
+- **Long-term memory:** facts you mention are saved to the vault automatically, and looked up automatically when relevant
 - **Reference documents:** drop a PDF, Word, Markdown, text or code file into `docs/`; ask about it and the answer cites the file and page
 - **Plug-and-play servers:** enable or disable an MCP server in `config/servers.yaml`; no code change
 - **Tool policy:** `config/policy.yaml` decides which tools the agent may use; `harness tools` shows the result
@@ -72,6 +74,46 @@ Memory is plain Markdown in an Obsidian vault, served by `mcp_servers/memory_ser
 
 Tool names are listed in [docs/TOOLS.md](docs/TOOLS.md).
 
+## How one message is handled
+
+```
+you -> recall -> [summarize] -> agent -+-> (answer) -> reflect -> done
+                                ^      |
+                                |      +-> (tool calls) -> gate -> tools -+
+                                +----------------------------------------+
+```
+
+| Step | What it does |
+|---|---|
+| **recall** | Searches memory and your documents for the message (no model call) and shows the model what it found, with sources. Skipped for messages under 4 words. |
+| **summarize** | Only when the conversation passes 70% of the model's context window: older messages are compressed into a summary; the recent ones are kept as they are. |
+| **agent** | The model answers or asks for tools. |
+| **gate** | Tools marked `ask` in `config/policy.yaml` stop here until you answer the approval prompt. |
+| **tools** | Runs the approved calls. Output over 8000 characters is cut, with the full text saved in `data/tool_outputs/`. A tool that takes over 2 minutes is stopped. |
+| **reflect** | After the answer is shown, one more model call picks out lasting facts you stated and saves them as notes. Anything it flags as sensitive (health, money) asks you first. |
+
+### Approvals
+
+```
+APPROVAL NEEDED  github.create_issue
+  title: Add eval harness
+[a]pprove  [e]dit  [d]eny >
+```
+
+- **approve** runs the call as shown. **edit** lets you replace the arguments (as JSON) and then runs it. **deny** runs nothing and tells the model so.
+- No answer (closing the chat at the prompt) counts as deny.
+- If the program is killed while a prompt is showing, the same prompt comes back the next time you open that thread.
+- Every tool call is logged to `data/audit.jsonl` with the tool, mode, your decision and a fingerprint of the arguments. The arguments themselves are not logged.
+
+### Saved conversations
+
+History lives in `data/checkpoints.sqlite`, per thread. `harness chat` continues the `main`
+thread; `harness chat --thread work` or `/thread work` uses another. To start fresh, pick a new
+thread name. Threads share nothing except the memory notes in the vault.
+
+To turn off automatic memory saving (it adds one model call per message), set
+`HARNESS_REFLECT=false` in `.env`. You can still say "remember that ...".
+
 ## Reference documents
 
 Put files in `docs/` and ask questions about them. Served by `mcp_servers/docs_server.py`.
@@ -106,7 +148,7 @@ the tool's own name (`create_issue`), not the prefixed one.
 | Mode | Meaning |
 |---|---|
 | `allow` | The agent can call the tool freely. |
-| `ask` | The tool has side effects and needs your approval. Until the approval gate is built (Phase 5), these tools are listed but **not** given to the agent. |
+| `ask` | The tool has side effects. The agent can request it, but every call pauses for your approval first. |
 | `hidden` | The agent never sees the tool. This is what `default_mode: read_only` does to any tool no pattern matches. |
 
 If a tool matches both an `allow` and an `ask` pattern, `ask` wins. `max_tools_exposed` caps how
@@ -128,8 +170,16 @@ The first prints every discovered tool with its mode and the reason. The second 
 
 ## Chat commands
 
-`/thread <id>` switch conversation, `/model <profile>` switch model, `/tools` show tools and
-their modes, `/quit` exit. `/memory`, `/forget` and `/why` are placeholders until their phases land.
+| Command | What it does |
+|---|---|
+| `/thread <id>` | Switch to another saved conversation |
+| `/model <profile>` | Switch model profile |
+| `/tools` | Show tools and their modes |
+| `/memory` | Show what was looked up for your last message |
+| `/forget <path>` | Archive a memory note, e.g. `/forget Memory/Facts/home-city.md` (moved to `_archive/`, not deleted) |
+| `/quit` | Exit |
+
+`/why` arrives in Phase 8.
 
 ## Development
 
@@ -160,7 +210,7 @@ throwaway folder. The full suite takes about two minutes.
 
 ```
 config/        models.yaml, servers.yaml (MCP registry), policy.yaml, prompts/
-src/harness/   settings, model factory, registry, policy, graph, nodes/, memory/, docs/, cli
+src/harness/   settings, model factory, registry, policy, toolbox, graph, nodes/, memory/, docs/, cli
 mcp_servers/   custom MCP servers: memory_server.py, docs_server.py
 docs/          drop reference files here (git-ignored, except TOOLS.md)
 tests/         unit/, integration/, fixtures/

@@ -6,7 +6,7 @@ servers, never invented. Modes come from `config/policy.yaml`.
 | Mode | Meaning |
 |---|---|
 | `allow` | agent can call it |
-| `ask` | needs approval; held back until the Phase 5 gate |
+| `ask` | agent can request it; every call pauses for your approval |
 | `hidden` | agent never sees it |
 
 ## memory

@@ -1,29 +1,35 @@
-"""Command line: `harness chat`, `harness doctor`, and placeholders for later phases."""
+"""Command line: `harness chat`, `harness doctor`, `harness tools`, `harness reindex`."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 import typer
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import BaseMessage, HumanMessage
-from langchain_core.tools import BaseTool
-from langgraph.checkpoint.memory import InMemorySaver
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Command
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
 from harness.docs.embeddings import EmbeddingError
 from harness.docs.index import docs_index_from_settings
-from harness.graph import build_graph, load_system_prompt
+from harness.graph import build_graph, load_memory_extract_prompt, load_system_prompt
 from harness.memory.vault import Vault
 from harness.models import get_model
 from harness.observability import setup_logging
 from harness.registry import ToolInfo, discover, list_server_tools, load_servers
 from harness.settings import ConfigError, Settings, get_settings, load_yaml, resolve_profile
+from harness.state import full_options
+from harness.toolbox import Toolbox
 
 app = typer.Typer(
     help="Harness: a local-first, plug-and-play agent.",
@@ -35,7 +41,7 @@ console = Console()
 _THINK_BLOCK = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
 
 # In-chat commands that exist in the spec but need later phases.
-_LATER_COMMANDS = {"/memory": 5, "/forget": 5, "/why": 8}
+_LATER_COMMANDS = {"/why": 8}
 
 
 def visible_text(message: BaseMessage) -> str:
@@ -66,7 +72,7 @@ def _not_yet(feature: str, phase: int) -> None:
 _MODE_STYLE = {"allow": "green", "ask": "yellow", "hidden": "dim"}
 _MODE_NOTE = {
     "allow": "agent can call it",
-    "ask": "needs approval; held back until the Phase 5 gate",
+    "ask": "agent can request it; every call pauses for your approval",
     "hidden": "agent never sees it",
 }
 
@@ -89,10 +95,7 @@ def _tools_table(infos: list[ToolInfo]) -> Table:
 
 def _tools_summary(infos: list[ToolInfo]) -> str:
     counts = {mode: sum(1 for info in infos if info.mode == mode) for mode in _MODE_STYLE}
-    return (
-        f"{counts['allow']} allowed, {counts['ask']} need approval (held back), "
-        f"{counts['hidden']} hidden"
-    )
+    return f"{counts['allow']} allowed, {counts['ask']} need approval, {counts['hidden']} hidden"
 
 
 def _print_tools(infos: list[ToolInfo]) -> None:
@@ -133,27 +136,178 @@ def _tools_markdown(infos: list[ToolInfo]) -> str:
 
 # --------------------------------------------------------------------------- chat
 
+Graph = CompiledStateGraph[Any, Any, Any, Any]
+_ARG_PREVIEW_CHARS = 300
+
+
+def checkpoint_path(settings: Settings) -> Path:
+    return settings.data_dir / "checkpoints.sqlite"
+
 
 def _make_graph(
     settings: Settings,
     profile: str | None,
-    checkpointer: InMemorySaver,
-    tools: list[BaseTool],
-) -> tuple[str, CompiledStateGraph[Any, Any, Any, Any]]:
-    name, _ = resolve_profile(settings, profile)
+    checkpointer: BaseCheckpointSaver[Any],
+    infos: list[ToolInfo],
+) -> tuple[str, Graph]:
+    name, prof = resolve_profile(settings, profile)
     model: BaseChatModel = get_model(name, settings)
-    return name, build_graph(model, load_system_prompt(settings), checkpointer, tools)
+    options = full_options(
+        settings.data_dir,
+        load_memory_extract_prompt(settings),
+        prof.num_ctx,
+        reflect=settings.reflect,
+    )
+    graph = build_graph(
+        model, load_system_prompt(settings), checkpointer, infos=infos, options=options
+    )
+    return name, graph
+
+
+def _config(thread: str) -> RunnableConfig:
+    return {"configurable": {"thread_id": thread}}
+
+
+def _preview(value: Any) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    text = " ".join(text.split())
+    return text if len(text) <= _ARG_PREVIEW_CHARS else text[:_ARG_PREVIEW_CHARS] + "..."
+
+
+def _ask_approval(request: dict[str, Any]) -> dict[str, Any]:
+    """Show one pending action and return the user's decision. No answer means deny."""
+    args: dict[str, Any] = dict(request.get("args") or {})
+    label = f"{request.get('server')}.{request.get('name')}".strip(".")
+    console.print(f"\n[bold yellow]APPROVAL NEEDED[/]  [bold]{escape(label)}[/]")
+    if request.get("note"):
+        console.print(f"[dim]{escape(str(request['note']))}[/]")
+    for key, value in args.items():
+        console.print(f"  {escape(str(key))}: {escape(_preview(value))}")
+    if not args:
+        console.print("  [dim](no arguments)[/]")
+    while True:
+        try:
+            choice = console.input(r"\[a]pprove  \[e]dit  \[d]eny > ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            console.print("[red]no answer: denied[/]")
+            return {"action": "deny"}
+        if choice in ("a", "approve", "y", "yes"):
+            console.print("[green]approved[/]")
+            return {"action": "approve"}
+        if choice in ("d", "deny", "n", "no"):
+            console.print("[red]denied[/]")
+            return {"action": "deny"}
+        if choice in ("e", "edit"):
+            console.print(f"[dim]current: {escape(json.dumps(args, ensure_ascii=False))}[/]")
+            try:
+                raw = console.input("new arguments as JSON (empty to go back) > ").strip()
+            except (EOFError, KeyboardInterrupt):
+                return {"action": "deny"}
+            if not raw:
+                continue
+            try:
+                edited = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                console.print(f"[red]Not valid JSON: {escape(str(exc))}[/]")
+                continue
+            if not isinstance(edited, dict):
+                console.print('[red]Arguments must be a JSON object, like {"title": "..."}[/]')
+                continue
+            console.print("[green]approved with your changes[/]")
+            return {"action": "edit", "args": edited}
+        console.print("[dim]Type a, e or d.[/]")
+
+
+def _collect_decisions(interrupts: list[Any]) -> dict[str, Any]:
+    decisions: dict[str, Any] = {}
+    for item in interrupts:
+        value = getattr(item, "value", item)
+        for request in value.get("requests", []) if isinstance(value, dict) else []:
+            decisions[request["id"]] = _ask_approval(request)
+    return decisions
+
+
+async def _run_turn(graph: Graph, payload: Any, config: RunnableConfig) -> None:
+    """Run the graph until the turn is finished, asking for approvals along the way.
+
+    The answer is printed as soon as the agent produces it; saving memories afterwards
+    does not hold it back.
+    """
+    while True:
+        interrupts: list[Any] = []
+        with console.status("thinking...") as status:
+            async for update in graph.astream(payload, config=config, stream_mode="updates"):
+                for node, value in update.items():
+                    if node == "__interrupt__":
+                        interrupts.extend(value)
+                    elif node == "agent" and value and value.get("messages"):
+                        message = value["messages"][-1]
+                        if isinstance(message, AIMessage) and message.tool_calls:
+                            names = ", ".join(call["name"] for call in message.tool_calls)
+                            status.update(f"using {names}...")
+                        else:
+                            console.print(
+                                f"[bold green]harness>[/] {escape(visible_text(message))}"
+                            )
+                            status.update("saving to memory...")
+                    elif node == "summarize" and value:
+                        console.print("[dim](older messages were summarized to save space)[/]")
+        if not interrupts:
+            return
+        payload = Command(resume=_collect_decisions(interrupts))
+
+
+async def _settle_pending(graph: Graph, config: RunnableConfig) -> None:
+    """If this thread stopped at an approval prompt last time, finish that first."""
+    state = await graph.aget_state(config)
+    if state.interrupts:
+        console.print("[yellow]This thread is waiting on an approval from earlier.[/]")
+        decisions = _collect_decisions(list(state.interrupts))
+        await _run_turn(graph, Command(resume=decisions), config)
+
+
+async def _show_memory(graph: Graph, config: RunnableConfig) -> None:
+    state = await graph.aget_state(config)
+    recalled = state.values.get("recalled") or []
+    if not recalled:
+        console.print("[dim]Nothing was recalled for the last message.[/]")
+        return
+    console.print("[dim]Recalled for the last message:[/]")
+    for item in recalled:
+        where = item.get("path", "?")
+        if item.get("location"):
+            where += f", {item['location']}"
+        console.print(
+            f"  [cyan]{item.get('kind')}[/] ({escape(where)}) {escape(item.get('text', ''))}"
+        )
+
+
+async def _forget(infos: list[ToolInfo], path: str) -> None:
+    if not path:
+        console.print("[dim]Usage: /forget <path>, for example /forget Memory/Facts/tea.md[/]")
+        return
+    try:
+        result = await Toolbox(infos).call_json("memory", "archive_note", {"path": path})
+    except Exception as exc:  # noqa: BLE001 - shown to the user, the chat goes on
+        console.print(f"[red]Could not forget {escape(path)}:[/] {escape(str(exc))}")
+        return
+    if result is None:
+        console.print("[red]The memory server is not enabled.[/]")
+    else:
+        console.print(f"[dim]archived to {escape(str(result.get('to')))} (nothing is deleted)[/]")
 
 
 async def _chat_loop(thread: str, profile: str | None) -> None:
     settings = get_settings()
     setup_logging(settings.log_level)
-    # Phase 1 keeps history in memory for the life of this process.
-    # Phase 5 swaps in the SQLite checkpointer so threads survive restarts.
-    checkpointer = InMemorySaver()
     # Fail on a bad profile before any MCP server is started.
     resolve_profile(settings, profile)
-    async with discover(settings) as infos:
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    # Conversations are saved here, so a thread continues after a restart.
+    async with (
+        AsyncSqliteSaver.from_conn_string(str(checkpoint_path(settings))) as checkpointer,
+        discover(settings) as infos,
+    ):
         await _converse(settings, thread, profile, checkpointer, infos)
 
 
@@ -161,17 +315,28 @@ async def _converse(
     settings: Settings,
     thread: str,
     profile: str | None,
-    checkpointer: InMemorySaver,
+    checkpointer: BaseCheckpointSaver[Any],
     infos: list[ToolInfo],
 ) -> None:
-    tools: list[BaseTool] = [info.tool for info in infos if info.exposed]
-    name, graph = _make_graph(settings, profile, checkpointer, tools)
+    name, graph = _make_graph(settings, profile, checkpointer, infos)
+    exposed = sum(1 for info in infos if info.exposed)
 
     # Every discovered tool and its resolved mode, so nothing is exposed silently.
     _print_tools(infos)
-    console.print(
-        f"[dim]profile: {name} | thread: {thread} | tools: {len(tools)} | /quit to exit[/]"
-    )
+    console.print(f"[dim]profile: {name} | thread: {thread} | tools: {exposed} | /quit to exit[/]")
+
+    async def enter_thread() -> None:
+        state = await graph.aget_state(_config(thread))
+        earlier = len(state.values.get("messages") or [])
+        if earlier:
+            console.print(f"[dim]continuing thread '{thread}' ({earlier} earlier messages)[/]")
+        await _settle_pending(graph, _config(thread))
+
+    try:
+        await enter_thread()
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"[red]Could not resume the thread:[/] {escape(str(exc))}")
+
     while True:
         try:
             text = console.input("[bold cyan]you>[/] ").strip()
@@ -192,17 +357,25 @@ async def _converse(
                 else:
                     thread = argument
                     console.print(f"[dim]switched to thread: {thread}[/]")
+                    try:
+                        await enter_thread()
+                    except Exception as exc:  # noqa: BLE001
+                        console.print(f"[red]Could not resume the thread:[/] {escape(str(exc))}")
             elif command == "/model":
                 if not argument:
                     console.print(f"[dim]current profile: {name}[/]")
                     continue
                 try:
-                    name, graph = _make_graph(settings, argument, checkpointer, tools)
+                    name, graph = _make_graph(settings, argument, checkpointer, infos)
                     console.print(f"[dim]switched to profile: {name}[/]")
                 except ConfigError as exc:
                     console.print(f"[red]{escape(str(exc))}[/]")
             elif command == "/tools":
                 _print_tools(infos)
+            elif command == "/memory":
+                await _show_memory(graph, _config(thread))
+            elif command == "/forget":
+                await _forget(infos, argument)
             elif command in _LATER_COMMANDS:
                 console.print(f"[yellow]{command} arrives in Phase {_LATER_COMMANDS[command]}.[/]")
             else:
@@ -210,15 +383,9 @@ async def _converse(
             continue
 
         try:
-            with console.status("thinking..."):
-                result = await graph.ainvoke(
-                    {"messages": [HumanMessage(content=text)]},
-                    config={"configurable": {"thread_id": thread}},
-                )
+            await _run_turn(graph, {"messages": [HumanMessage(content=text)]}, _config(thread))
         except Exception as exc:  # noqa: BLE001 - keep the session alive on model errors
             console.print(f"[red]Model call failed:[/] {escape(str(exc))}")
-            continue
-        console.print(f"[bold green]harness>[/] {escape(visible_text(result['messages'][-1]))}")
 
 
 @app.command()
