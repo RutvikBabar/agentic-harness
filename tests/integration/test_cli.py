@@ -137,12 +137,18 @@ def test_doctor_fails_on_a_missing_config_file(fake: RecordingFakeModel, project
     assert "FAIL" in result.output
 
 
-@pytest.mark.parametrize("command", ["reindex", "eval"])
-def test_later_phase_commands_say_so(fake: RecordingFakeModel, command: str) -> None:
-    result = runner.invoke(cli.app, [command])
+def test_later_phase_commands_say_so(fake: RecordingFakeModel) -> None:
+    result = runner.invoke(cli.app, ["eval"])
 
     assert result.exit_code == 1
     assert "not built yet" in result.output
+
+
+def test_doctor_skips_docs_when_the_server_is_not_enabled(fake: RecordingFakeModel) -> None:
+    result = runner.invoke(cli.app, ["doctor"])
+
+    assert "docs indexed" in result.output
+    assert "docs server is not enabled" in result.output.replace("\n", " ")
 
 
 def test_visible_text_strips_think_blocks_and_joins_content_blocks() -> None:

@@ -20,3 +20,12 @@ servers, never invented. Modes come from `config/policy.yaml`.
 | `append_daily` | allow | `memory_append_daily` | Append one timestamped line to today's daily log note. |
 | `list_recent` | allow | `memory_list_recent` | List the most recently updated memory notes. |
 | `archive_note` | allow | `memory_archive_note` | Forget a memory note by moving it to the archive. Nothing is deleted. |
+
+## docs
+
+| Tool | Mode | Exposed as | Description |
+|---|---|---|---|
+| `search_docs` | allow | `docs_search_docs` | Search the user's documents (manuals, PDFs, notes, files) for facts. Use for any factual question. Returns passages with source `path` and `location`; cite both. |
+| `list_docs` | allow | `docs_list_docs` | List the reference documents and whether each one is indexed. |
+| `read_doc` | allow | `docs_read_doc` | Read a reference document's text by line range (1-based). `path` as returned by search_docs or list_docs. Use it to see more around a search result. |
+| `reindex` | allow | `docs_reindex` | Re-scan the docs folder: index new or changed files and drop deleted ones. |

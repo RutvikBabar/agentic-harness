@@ -4,18 +4,19 @@
 > It will combine Outlook, GitHub, an Obsidian vault (long-term memory) and a reference-docs
 > folder behind one chat, with a swappable local or hosted model.
 >
-> **Status:** Phases 0-3 are done: scaffold, model factory, chat agent, long-term memory in an
-> Obsidian vault, and the plug-and-play server registry with tool policy. Docs, GitHub and
-> Outlook arrive in later phases. The full plan is in
+> **Status:** Phases 0-4 are done: scaffold, model factory, chat agent, long-term memory in an
+> Obsidian vault, the plug-and-play server registry with tool policy, and search over your
+> reference documents. GitHub and Outlook arrive in later phases. The full plan is in
 > [PLAN.md](PLAN.md).
 
 ## What works today
 
 - `harness chat`: chat with a local model, with per-thread history (in memory, for the life of the process)
 - **Long-term memory:** tell it a fact and it saves a note to the vault; ask in a new chat and it searches the vault
+- **Reference documents:** drop a PDF, Word, Markdown, text or code file into `docs/`; ask about it and the answer cites the file and page
 - **Plug-and-play servers:** enable or disable an MCP server in `config/servers.yaml`; no code change
 - **Tool policy:** `config/policy.yaml` decides which tools the agent may use; `harness tools` shows the result
-- `harness doctor`: checks config, the model, the vault, and that each enabled MCP server starts
+- `harness doctor`: checks config, the model, the vault, that each enabled MCP server starts, and how much of `docs/` is indexed
 - Model profiles in `config/models.yaml`, switchable with no code change
 
 ## Setup
@@ -24,6 +25,10 @@ Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), and [Ollama](https
 
 ```bash
 ollama pull qwen3:8b
+```
+
+```bash
+ollama pull nomic-embed-text
 ```
 
 ```bash
@@ -66,6 +71,27 @@ Memory is plain Markdown in an Obsidian vault, served by `mcp_servers/memory_ser
 - **Editable:** open the vault in Obsidian and edit notes by hand. Hand-written notes are searchable and never overwritten.
 
 Tool names are listed in [docs/TOOLS.md](docs/TOOLS.md).
+
+## Reference documents
+
+Put files in `docs/` and ask questions about them. Served by `mcp_servers/docs_server.py`.
+
+- **File types:** PDF, Word (`.docx`), Markdown, plain text, and common code and config files. Scanned PDFs (images with no text layer) are skipped.
+- **Indexing:** files are split into chunks of about 800 tokens and embedded with a local Ollama model (`nomic-embed-text`); the vectors live in `data/chroma`. Nothing leaves your machine.
+- **Automatic and incremental:** the index is brought up to date each time `harness chat` starts. Only new or changed files are embedded again, and deleted files are removed.
+- **Citations:** every search result carries its file path and location (page for PDFs, line range otherwise), and the agent is told to cite them.
+- **Private by default:** everything in `docs/` except `TOOLS.md` is git-ignored. Set `DOCS_PATH` in `.env` to index another folder.
+- **Read-only and confined:** the server can only read inside the docs folder; `..` and absolute paths are refused.
+
+```bash
+uv run harness reindex
+```
+
+That updates the index by hand, for example after adding a file while a chat is open, and lists
+any file it had to skip and why.
+
+The embedding model is set by `EMBED_MODEL` under `docs` in `config/servers.yaml`. Changing it
+rebuilds the index. `EMBED_MODEL: "hash"` needs no model at all, but only matches exact words.
 
 ## Servers and tool policy
 
@@ -120,21 +146,22 @@ uv run mypy
 ```
 
 Tests use a fake model, so they need neither Ollama nor network access. They do start the
-real memory server, and stand-in GitHub and Outlook servers, over stdio in a throwaway folder.
+real memory and docs servers, and stand-in GitHub and Outlook servers, over stdio in a
+throwaway folder. The full suite takes about two minutes.
 
 ## Secrets policy
 
 - Real keys live only in `.env` (or other ignored files such as `*.key`, `*.pem`, `secrets.*`).
 - Only `.env.example`, with empty values, is committed.
-- The Obsidian vault (`vault/`) and runtime data (`data/`) are git-ignored.
+- The Obsidian vault (`vault/`), runtime data (`data/`) and your reference documents (`docs/`) are git-ignored.
 - Before committing, check with `git status` that no secret file is staged.
 
 ## Layout
 
 ```
 config/        models.yaml, servers.yaml (MCP registry), policy.yaml, prompts/
-src/harness/   settings, model factory, registry, policy, graph, nodes/, memory/, cli
-mcp_servers/   custom MCP servers: memory_server.py (docs server in Phase 4)
-docs/          drop reference files here (indexed from Phase 4)
+src/harness/   settings, model factory, registry, policy, graph, nodes/, memory/, docs/, cli
+mcp_servers/   custom MCP servers: memory_server.py, docs_server.py
+docs/          drop reference files here (git-ignored, except TOOLS.md)
 tests/         unit/, integration/, fixtures/
 ```

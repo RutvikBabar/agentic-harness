@@ -122,6 +122,18 @@ def _expand(value: str, server: str, settings: Settings) -> str:
     return _VARIABLE.sub(replace, value)
 
 
+def expand_server_env(server: str, settings: Settings) -> dict[str, str]:
+    """The environment a server is started with, as configured in servers.yaml.
+
+    Lets the CLI (`harness reindex`, `harness doctor`) use exactly the settings the server
+    itself will see. Returns {} when the server is not in the registry.
+    """
+    config = load_servers(settings).get(server)
+    if config is None:
+        return {}
+    return {key: _expand(value, server, settings) for key, value in config.env.items()}
+
+
 def build_connections(settings: Settings) -> dict[str, dict[str, Any]]:
     """Connection settings for every ENABLED server, in MultiServerMCPClient's format."""
     connections: dict[str, dict[str, Any]] = {}

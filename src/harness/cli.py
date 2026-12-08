@@ -16,11 +16,13 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from harness.docs.embeddings import EmbeddingError
+from harness.docs.index import docs_index_from_settings
 from harness.graph import build_graph, load_system_prompt
 from harness.memory.vault import Vault
 from harness.models import get_model
 from harness.observability import setup_logging
-from harness.registry import ToolInfo, discover, list_server_tools
+from harness.registry import ToolInfo, discover, list_server_tools, load_servers
 from harness.settings import ConfigError, Settings, get_settings, load_yaml, resolve_profile
 
 app = typer.Typer(
@@ -251,6 +253,25 @@ def _check_model(settings: Settings, profile: str | None) -> tuple[bool, str]:
     return True, f"{name} ({prof.provider}:{prof.model}) answered: {answer}"
 
 
+def _check_docs(settings: Settings) -> tuple[str, str]:
+    """How much of docs/ is in the index. Reads the index only; it does not embed anything."""
+    try:
+        server = load_servers(settings).get("docs")
+        if server is None or not server.enabled:
+            return "skip", "docs server is not enabled in config/servers.yaml"
+        listing = docs_index_from_settings(settings).list_docs()
+    except Exception as exc:  # noqa: BLE001 - doctor reports every failure, it never crashes
+        return "FAIL", str(exc).splitlines()[0][:200]
+    if not listing:
+        return "ok", "no documents in the docs folder yet"
+    indexed = sum(1 for doc in listing if doc["indexed"])
+    chunks = sum(int(doc["chunks"]) for doc in listing)
+    detail = f"{indexed} of {len(listing)} files indexed, {chunks} chunks"
+    if indexed < len(listing):
+        detail += " (run `harness reindex`)"
+    return "ok", detail
+
+
 @app.command()
 def doctor(
     profile: str | None = typer.Option(None, "--profile", help="Model profile to check."),
@@ -304,7 +325,9 @@ def doctor(
         rows.append(("FAIL", "MCP servers start", str(exc)))
         failed = True
 
-    rows.append(("skip", "docs indexed", "Phase 4"))
+    status, detail = _check_docs(settings)
+    rows.append((status, "docs indexed", detail))
+    failed = failed or status == "FAIL"
 
     table = Table(title="harness doctor")
     table.add_column("status")
@@ -349,8 +372,29 @@ def tools(
 
 @app.command()
 def reindex() -> None:
-    """Rebuild the reference-docs index (Phase 4)."""
-    _not_yet("`harness reindex`", 4)
+    """Bring the reference-docs index up to date with the docs folder."""
+    settings = get_settings()
+    try:
+        index = docs_index_from_settings(settings)
+        with console.status("indexing..."):
+            stats = index.sync()
+    except (ConfigError, EmbeddingError) as exc:
+        raise _fail(str(exc)) from exc
+    console.print(f"docs folder: {index.docs_dir}")
+    console.print(
+        f"[green]{len(stats['indexed'])} indexed[/], {stats['unchanged']} unchanged, "
+        f"{len(stats['removed'])} removed, {len(stats['errors'])} skipped"
+    )
+    for path in stats["indexed"]:
+        console.print(f"  [green]+[/] {escape(path)}")
+    for path in stats["removed"]:
+        console.print(f"  [yellow]-[/] {escape(path)}")
+    for path, reason in stats["errors"].items():
+        console.print(f"  [red]![/] {escape(path)}: {escape(reason)}")
+    console.print(
+        f"[dim]index now holds {stats['total_files']} files, {stats['total_chunks']} chunks "
+        f"(embedding model: {index.embedder.name})[/]"
+    )
 
 
 @app.command(name="eval")

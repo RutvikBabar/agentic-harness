@@ -85,5 +85,8 @@ vault/
 # Checkpoints, vector store, audit log, saved tool outputs
 data/*
 !data/.gitkeep
+# Reference documents you drop in are personal: only the generated tool list is committed
+docs/*
+!docs/TOOLS.md
 .ruff_cache/
 .langgraph_api/

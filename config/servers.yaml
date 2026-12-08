@@ -21,7 +21,7 @@ servers:
     args: ["mcp_servers/memory_server.py"]
     env: {VAULT_PATH: "${VAULT_PATH}"}
   docs:
-    enabled: false            # enable in Phase 4
+    enabled: true             # EMBED_MODEL: an Ollama embedding model, or "hash" (no model needed)
     transport: stdio
     command: python
     args: ["mcp_servers/docs_server.py"]
