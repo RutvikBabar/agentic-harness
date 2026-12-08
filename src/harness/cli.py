@@ -9,6 +9,7 @@ from typing import Any
 import typer
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
@@ -16,8 +17,10 @@ from rich.markup import escape
 from rich.table import Table
 
 from harness.graph import build_graph, load_system_prompt
+from harness.memory.vault import Vault
 from harness.models import get_model
 from harness.observability import setup_logging
+from harness.registry import list_server_tools, open_tools
 from harness.settings import ConfigError, Settings, get_settings, load_yaml, resolve_profile
 
 app = typer.Typer(
@@ -30,7 +33,7 @@ console = Console()
 _THINK_BLOCK = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
 
 # In-chat commands that exist in the spec but need later phases.
-_LATER_COMMANDS = {"/tools": 3, "/memory": 5, "/forget": 2, "/why": 8}
+_LATER_COMMANDS = {"/tools": 3, "/memory": 5, "/forget": 5, "/why": 8}
 
 
 def visible_text(message: BaseMessage) -> str:
@@ -60,11 +63,14 @@ def _not_yet(feature: str, phase: int) -> None:
 
 
 def _make_graph(
-    settings: Settings, profile: str | None, checkpointer: InMemorySaver
+    settings: Settings,
+    profile: str | None,
+    checkpointer: InMemorySaver,
+    tools: list[BaseTool],
 ) -> tuple[str, CompiledStateGraph[Any, Any, Any, Any]]:
     name, _ = resolve_profile(settings, profile)
     model: BaseChatModel = get_model(name, settings)
-    return name, build_graph(model, load_system_prompt(settings), checkpointer)
+    return name, build_graph(model, load_system_prompt(settings), checkpointer, tools)
 
 
 async def _chat_loop(thread: str, profile: str | None) -> None:
@@ -73,9 +79,24 @@ async def _chat_loop(thread: str, profile: str | None) -> None:
     # Phase 1 keeps history in memory for the life of this process.
     # Phase 5 swaps in the SQLite checkpointer so threads survive restarts.
     checkpointer = InMemorySaver()
-    name, graph = _make_graph(settings, profile, checkpointer)
+    # Fail on a bad profile before any MCP server is started.
+    resolve_profile(settings, profile)
+    async with open_tools(settings) as tools:
+        await _converse(settings, thread, profile, checkpointer, tools)
 
-    console.print(f"[dim]profile: {name} | thread: {thread} | /quit to exit[/]")
+
+async def _converse(
+    settings: Settings,
+    thread: str,
+    profile: str | None,
+    checkpointer: InMemorySaver,
+    tools: list[BaseTool],
+) -> None:
+    name, graph = _make_graph(settings, profile, checkpointer, tools)
+
+    console.print(
+        f"[dim]profile: {name} | thread: {thread} | tools: {len(tools)} | /quit to exit[/]"
+    )
     while True:
         try:
             text = console.input("[bold cyan]you>[/] ").strip()
@@ -101,7 +122,7 @@ async def _chat_loop(thread: str, profile: str | None) -> None:
                     console.print(f"[dim]current profile: {name}[/]")
                     continue
                 try:
-                    name, graph = _make_graph(settings, argument, checkpointer)
+                    name, graph = _make_graph(settings, argument, checkpointer, tools)
                     console.print(f"[dim]switched to profile: {name}[/]")
                 except ConfigError as exc:
                     console.print(f"[red]{escape(str(exc))}[/]")
@@ -135,6 +156,10 @@ def chat(
         asyncio.run(_chat_loop(thread, profile))
     except ConfigError as exc:
         raise _fail(str(exc)) from exc
+    except BaseExceptionGroup as group:
+        # A stdio MCP server that fails to start surfaces as an exception group.
+        first = group.exceptions[0]
+        raise _fail(f"An MCP server failed: {first}. Run `harness doctor` for details.") from group
 
 
 # ------------------------------------------------------------------------- doctor
@@ -179,8 +204,31 @@ def doctor(
     rows.append(("ok" if ok else "FAIL", "model reachable", detail))
     failed = failed or not ok
 
-    rows.append(("skip", "MCP servers start", "Phase 3"))
-    rows.append(("skip", "vault writable", "Phase 2"))
+    try:
+        vault = Vault(settings.vault_dir, auto_commit=False)
+        vault.ensure_layout()
+        probe = vault.root / "_meta" / ".doctor-probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        rows.append(("ok", "vault writable", str(vault.root)))
+    except OSError as exc:
+        rows.append(("FAIL", "vault writable", str(exc)))
+        failed = True
+
+    try:
+        report = asyncio.run(list_server_tools(settings))
+        if not report:
+            rows.append(("skip", "MCP servers start", "none enabled in config/servers.yaml"))
+        for server, outcome in report.items():
+            if isinstance(outcome, Exception):
+                rows.append(("FAIL", f"MCP server: {server}", str(outcome)[:200]))
+                failed = True
+            else:
+                rows.append(("ok", f"MCP server: {server}", f"{len(outcome)} tools"))
+    except ConfigError as exc:
+        rows.append(("FAIL", "MCP servers start", str(exc)))
+        failed = True
+
     rows.append(("skip", "docs indexed", "Phase 4"))
 
     table = Table(title="harness doctor")

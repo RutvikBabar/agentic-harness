@@ -15,7 +15,7 @@ servers:
     args: ["run","-i","--rm","-e","GITHUB_PERSONAL_ACCESS_TOKEN","ghcr.io/github/github-mcp-server"]
     env: {GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_TOKEN}"}
   memory:
-    enabled: false            # enable in Phase 2
+    enabled: true
     transport: stdio
     command: python
     args: ["mcp_servers/memory_server.py"]

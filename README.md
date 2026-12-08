@@ -4,14 +4,15 @@
 > It will combine Outlook, GitHub, an Obsidian vault (long-term memory) and a reference-docs
 > folder behind one chat, with a swappable local or hosted model.
 >
-> **Status:** Phase 0 (scaffold) and Phase 1 (model factory + minimal chat agent) are done.
-> Memory, tools, docs, GitHub and Outlook arrive in later phases. The full plan is in
+> **Status:** Phases 0-2 are done: scaffold, model factory, chat agent, and long-term memory
+> in an Obsidian vault. Docs, GitHub and Outlook arrive in later phases. The full plan is in
 > [PLAN.md](PLAN.md).
 
 ## What works today
 
 - `harness chat`: chat with a local model, with per-thread history (in memory, for the life of the process)
-- `harness doctor`: checks that config loads and the model answers
+- **Long-term memory:** tell it a fact and it saves a note to the vault; ask in a new chat and it searches the vault
+- `harness doctor`: checks config, the model, the vault, and that each enabled MCP server starts
 - Model profiles in `config/models.yaml`, switchable with no code change
 
 ## Setup
@@ -51,6 +52,18 @@ Profiles shipped: `local_default` (Ollama `qwen3:8b`), `local_alt` (Ollama `llam
 `local_openai_compat` (any OpenAI-compatible server, e.g. llama.cpp or LM Studio on port 8080),
 and `hosted` (needs `uv sync --extra hosted`, a real model id, and `ANTHROPIC_API_KEY`).
 
+## Memory
+
+Memory is plain Markdown in an Obsidian vault, served by `mcp_servers/memory_server.py`.
+
+- **Location:** `./vault` by default (git-ignored). Set `VAULT_PATH` in `.env` to use another folder, such as an existing Obsidian vault.
+- **Layout:** `Memory/{Facts,Preferences,Decisions,Projects,People}/`, `Daily/`, `Summaries/`, plus a generated `_meta/index.md`.
+- **Safe by design:** writes are confined to `Memory/`, `Daily/` and `Summaries/`; `..`, absolute paths and symlinks out of the vault are refused; text that looks like a key or password is not stored.
+- **Reversible:** the vault is its own git repository and every change is committed. "Forgetting" moves a note to `_archive/`; nothing is deleted.
+- **Editable:** open the vault in Obsidian and edit notes by hand. Hand-written notes are searchable and never overwritten.
+
+Tool names are listed in [docs/TOOLS.md](docs/TOOLS.md).
+
 ## Chat commands
 
 `/thread <id>` switch conversation, `/model <profile>` switch model, `/quit` exit.
@@ -70,7 +83,8 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy
 ```
 
-Tests use a fake model, so they need neither Ollama nor network access.
+Tests use a fake model, so they need neither Ollama nor network access. They do start the
+real memory server over stdio against a throwaway vault.
 
 ## Secrets policy
 
@@ -83,8 +97,8 @@ Tests use a fake model, so they need neither Ollama nor network access.
 
 ```
 config/        models.yaml, servers.yaml (MCP registry), policy.yaml, prompts/
-src/harness/   settings, model factory, graph, nodes/, cli
-mcp_servers/   custom MCP servers (Phase 2 and 4)
+src/harness/   settings, model factory, registry, graph, nodes/, memory/, cli
+mcp_servers/   custom MCP servers: memory_server.py (docs server in Phase 4)
 docs/          drop reference files here (indexed from Phase 4)
 tests/         unit/, integration/, fixtures/
 ```

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, SystemMessage
+from langchain_core.runnables import Runnable
 
 from harness.state import GraphState
 
@@ -25,7 +25,9 @@ def build_prompt(state: GraphState, system_prompt: str) -> list[BaseMessage]:
     return [SystemMessage(content=system), *state["messages"]]
 
 
-def make_agent_node(model: BaseChatModel, system_prompt: str) -> AgentNode:
+def make_agent_node(model: Runnable[Any, BaseMessage], system_prompt: str) -> AgentNode:
+    """`model` is a chat model, optionally already bound to tools."""
+
     async def agent(state: GraphState) -> dict[str, Any]:
         response = await model.ainvoke(build_prompt(state, system_prompt))
         return {"messages": [response]}
